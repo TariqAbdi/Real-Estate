@@ -1,15 +1,15 @@
+
 {
   "name": "socket",
   "version": "1.0.0",
-  "description": "",
-  "main": "app.js",
+  "private": true,
   "type": "module",
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1"
+    "dev": "node --watch app.js",
+    "start": "node app.js",
+    "build": "node --check app.js",
+    "test": "node --test"
   },
-  "keywords": [],
-  "author": "",
-  "license": "ISC",
   "dependencies": {
     "socket.io": "^4.7.5"
   }

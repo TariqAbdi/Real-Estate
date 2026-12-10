@@ -1,41 +1,52 @@
+
 import { Server } from "socket.io";
 
 const io = new Server({
   cors: {
     origin: "http://localhost:5173",
+    methods: ["GET", "POST"],
   },
 });
 
-let onlineUser = [];
-
-const addUser = (userId, socketId) => {
-  const userExits = onlineUser.find((user) => user.userId === userId);
-  if (!userExits) {
-    onlineUser.push({ userId, socketId });
-  }
-};
-
-const removeUser = (socketId) => {
-  onlineUser = onlineUser.filter((user) => user.socketId !== socketId);
-};
-
-const getUser = (userId) => {
-  return onlineUser.find((user) => user.userId === userId);
-};
+const onlineUsers = new Map();
 
 io.on("connection", (socket) => {
+  console.log(`User connected: ${socket.id}`);
+
   socket.on("newUser", (userId) => {
-    addUser(userId, socket.id);
+    if (!userId || typeof userId !== "string") return;
+
+    onlineUsers.set(userId, socket.id);
+
+    console.log(`User online: ${userId}`);
   });
 
   socket.on("sendMessage", ({ receiverId, data }) => {
-    const receiver = getUser(receiverId);
-    io.to(receiver.socketId).emit("getMessage", data);
+    if (!receiverId || !data) return;
+
+    const receiverSocketId = onlineUsers.get(receiverId);
+
+    if (!receiverSocketId) {
+      socket.emit("messageError", {
+        message: "Receiver is offline",
+      });
+      return;
+    }
+
+    io.to(receiverSocketId).emit("getMessage", data);
   });
 
   socket.on("disconnect", () => {
-    removeUser(socket.id);
+    for (const [userId, socketId] of onlineUsers.entries()) {
+      if (socketId === socket.id) {
+        onlineUsers.delete(userId);
+      }
+    }
+
+    console.log(`User disconnected: ${socket.id}`);
   });
 });
 
-io.listen("4000");
+io.listen(4000);
+
+console.log("Socket.IO server running on port 4000");
