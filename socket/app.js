@@ -1,52 +1,105 @@
 
 import { Server } from "socket.io";
 
+const PORT = Number(process.env.PORT) || 4000;
+
+const CLIENT_URL =
+  process.env.CLIENT_URL || "http://localhost:5173";
+
 const io = new Server({
   cors: {
-    origin: "http://localhost:5173",
+    origin: CLIENT_URL,
     methods: ["GET", "POST"],
+    credentials: true,
   },
 });
 
+// Track connected sockets for each user.
 const onlineUsers = new Map();
 
 io.on("connection", (socket) => {
-  console.log(`User connected: ${socket.id}`);
+  console.log(`Socket connected: ${socket.id}`);
 
+  // Register user.
   socket.on("newUser", (userId) => {
-    if (!userId || typeof userId !== "string") return;
+    if (
+      typeof userId !== "string" ||
+      !userId.trim()
+    ) {
+      socket.emit("socketError", {
+        message: "Invalid user ID",
+      });
+      return;
+    }
 
-    onlineUsers.set(userId, socket.id);
+    const normalizedUserId = userId.trim();
+    const userSockets =
+      onlineUsers.get(normalizedUserId) || new Set();
 
-    console.log(`User online: ${userId}`);
+    userSockets.add(socket.id);
+    onlineUsers.set(normalizedUserId, userSockets);
+
+    socket.data.userId = normalizedUserId;
+    socket.join(`user:${normalizedUserId}`);
+
+    console.log(`User online: ${normalizedUserId}`);
   });
 
-  socket.on("sendMessage", ({ receiverId, data }) => {
-    if (!receiverId || !data) return;
+  // Send message to receiver.
+  socket.on("sendMessage", ({ receiverId, data } = {}) => {
+    if (
+      typeof receiverId !== "string" ||
+      !receiverId.trim() ||
+      !data
+    ) {
+      socket.emit("messageError", {
+        message: "Invalid message payload",
+      });
+      return;
+    }
 
-    const receiverSocketId = onlineUsers.get(receiverId);
+    const normalizedReceiverId = receiverId.trim();
+    const receiverSockets = onlineUsers.get(normalizedReceiverId);
 
-    if (!receiverSocketId) {
+    if (!receiverSockets || receiverSockets.size === 0) {
       socket.emit("messageError", {
         message: "Receiver is offline",
       });
       return;
     }
 
-    io.to(receiverSocketId).emit("getMessage", data);
+    io.to(`user:${normalizedReceiverId}`).emit(
+      "getMessage",
+      data
+    );
   });
 
+  // Handle disconnection.
   socket.on("disconnect", () => {
-    for (const [userId, socketId] of onlineUsers.entries()) {
-      if (socketId === socket.id) {
-        onlineUsers.delete(userId);
-      }
-    }
+    const userId = socket.data.userId;
 
-    console.log(`User disconnected: ${socket.id}`);
+    if (userId) {
+      const userSockets = onlineUsers.get(userId);
+
+      if (userSockets) {
+        userSockets.delete(socket.id);
+
+        if (userSockets.size === 0) {
+          onlineUsers.delete(userId);
+        }
+      }
+
+      console.log(`User disconnected: ${userId}`);
+    }
   });
 });
 
-io.listen(4000);
+// Handle server errors.
+io.engine.on("connection_error", (error) => {
+  console.error("Socket connection error:", error.message);
+});
 
-console.log("Socket.IO server running on port 4000");
+// Start server.
+io.listen(PORT);
+
+console.log(`Socket.IO server running on port ${PORT}`);
