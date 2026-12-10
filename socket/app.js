@@ -14,13 +14,13 @@ const io = new Server({
   },
 });
 
-// Track connected sockets for each user.
+// userId -> Set of socket IDs
 const onlineUsers = new Map();
 
 io.on("connection", (socket) => {
   console.log(`Socket connected: ${socket.id}`);
 
-  // Register user.
+  // Register user
   socket.on("newUser", (userId) => {
     if (
       typeof userId !== "string" ||
@@ -33,19 +33,22 @@ io.on("connection", (socket) => {
     }
 
     const normalizedUserId = userId.trim();
+
     const userSockets =
       onlineUsers.get(normalizedUserId) || new Set();
 
     userSockets.add(socket.id);
+
     onlineUsers.set(normalizedUserId, userSockets);
 
     socket.data.userId = normalizedUserId;
+
     socket.join(`user:${normalizedUserId}`);
 
     console.log(`User online: ${normalizedUserId}`);
   });
 
-  // Send message to receiver.
+  // Send message
   socket.on("sendMessage", ({ receiverId, data } = {}) => {
     if (
       typeof receiverId !== "string" ||
@@ -59,7 +62,9 @@ io.on("connection", (socket) => {
     }
 
     const normalizedReceiverId = receiverId.trim();
-    const receiverSockets = onlineUsers.get(normalizedReceiverId);
+
+    const receiverSockets =
+      onlineUsers.get(normalizedReceiverId);
 
     if (!receiverSockets || receiverSockets.size === 0) {
       socket.emit("messageError", {
@@ -74,7 +79,7 @@ io.on("connection", (socket) => {
     );
   });
 
-  // Handle disconnection.
+  // Disconnect user
   socket.on("disconnect", () => {
     const userId = socket.data.userId;
 
@@ -94,12 +99,15 @@ io.on("connection", (socket) => {
   });
 });
 
-// Handle server errors.
+// Socket connection errors
 io.engine.on("connection_error", (error) => {
-  console.error("Socket connection error:", error.message);
+  console.error(
+    "Socket connection error:",
+    error.message
+  );
 });
 
-// Start server.
+// Start server
 io.listen(PORT);
 
 console.log(`Socket.IO server running on port ${PORT}`);
