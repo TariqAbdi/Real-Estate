@@ -1,10 +1,22 @@
 
 import { Server } from "socket.io";
 
+// --------------------------------------------------
+// Configuration
+// --------------------------------------------------
+
 const PORT = Number(process.env.PORT) || 4000;
 
 const CLIENT_URL =
   process.env.CLIENT_URL || "http://localhost:5173";
+
+if (!Number.isInteger(PORT) || PORT < 1 || PORT > 65535) {
+  throw new Error("Invalid PORT configuration");
+}
+
+// --------------------------------------------------
+// Socket.IO Server
+// --------------------------------------------------
 
 const io = new Server({
   cors: {
@@ -17,10 +29,17 @@ const io = new Server({
 // userId -> Set of socket IDs
 const onlineUsers = new Map();
 
+// --------------------------------------------------
+// Connection Handler
+// --------------------------------------------------
+
 io.on("connection", (socket) => {
   console.log(`Socket connected: ${socket.id}`);
 
-  // Register user
+  // ----------------------------------------------
+  // Register User
+  // ----------------------------------------------
+
   socket.on("newUser", (userId) => {
     if (
       typeof userId !== "string" ||
@@ -33,6 +52,17 @@ io.on("connection", (socket) => {
     }
 
     const normalizedUserId = userId.trim();
+
+    // Prevent changing identity on an existing socket.
+    if (
+      socket.data.userId &&
+      socket.data.userId !== normalizedUserId
+    ) {
+      socket.emit("socketError", {
+        message: "Socket user is already registered",
+      });
+      return;
+    }
 
     const userSockets =
       onlineUsers.get(normalizedUserId) || new Set();
@@ -48,12 +78,26 @@ io.on("connection", (socket) => {
     console.log(`User online: ${normalizedUserId}`);
   });
 
-  // Send message
-  socket.on("sendMessage", ({ receiverId, data } = {}) => {
+  // ----------------------------------------------
+  // Send Message
+  // ----------------------------------------------
+
+  socket.on("sendMessage", (payload = {}) => {
+    const { receiverId, data } = payload;
+
+    if (!socket.data.userId) {
+      socket.emit("messageError", {
+        message: "Register your socket connection first",
+      });
+      return;
+    }
+
     if (
       typeof receiverId !== "string" ||
       !receiverId.trim() ||
-      !data
+      !data ||
+      typeof data !== "object" ||
+      Array.isArray(data)
     ) {
       socket.emit("messageError", {
         message: "Invalid message payload",
@@ -79,35 +123,74 @@ io.on("connection", (socket) => {
     );
   });
 
-  // Disconnect user
-  socket.on("disconnect", () => {
+  // ----------------------------------------------
+  // Disconnect
+  // ----------------------------------------------
+
+  socket.on("disconnect", (reason) => {
     const userId = socket.data.userId;
 
-    if (userId) {
-      const userSockets = onlineUsers.get(userId);
-
-      if (userSockets) {
-        userSockets.delete(socket.id);
-
-        if (userSockets.size === 0) {
-          onlineUsers.delete(userId);
-        }
-      }
-
-      console.log(`User disconnected: ${userId}`);
+    if (!userId) {
+      console.log(`Socket disconnected: ${socket.id}`);
+      return;
     }
+
+    const userSockets = onlineUsers.get(userId);
+
+    if (userSockets) {
+      userSockets.delete(socket.id);
+
+      if (userSockets.size === 0) {
+        onlineUsers.delete(userId);
+      }
+    }
+
+    console.log(
+      `User disconnected: ${userId} | Reason: ${reason}`
+    );
+  });
+
+  // ----------------------------------------------
+  // Socket Error
+  // ----------------------------------------------
+
+  socket.on("error", (error) => {
+    console.error(
+      `Socket error (${socket.id}):`,
+      error.message
+    );
   });
 });
 
-// Socket connection errors
-io.engine.on("connection_error", (error) => {
-  console.error(
-    "Socket connection error:",
-    error.message
-  );
-});
+// --------------------------------------------------
+// Start Server
+// --------------------------------------------------
 
-// Start server
 io.listen(PORT);
 
 console.log(`Socket.IO server running on port ${PORT}`);
+
+// Register engine error handler AFTER listen initializes it.
+io.engine.on("connection_error", (error) => {
+  console.error("Socket connection error:", {
+    code: error.code,
+    message: error.message,
+    context: error.context,
+  });
+});
+
+// --------------------------------------------------
+// Graceful Shutdown
+// --------------------------------------------------
+
+const shutdown = (signal) => {
+  console.log(`${signal} received. Closing Socket.IO server...`);
+
+  io.close(() => {
+    console.log("Socket.IO server closed.");
+    process.exit(0);
+  });
+};
+
+process.once("SIGINT", () => shutdown("SIGINT"));
+process.once("SIGTERM", () => shutdown("SIGTERM"));
