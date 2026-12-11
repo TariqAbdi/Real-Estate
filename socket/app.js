@@ -1,134 +1,262 @@
 
 import { Server } from "socket.io";
+import jwt from "jsonwebtoken";
+import cookie from "cookie";
+import { PrismaClient } from "@prisma/client";
 
+// --------------------------------------------------
 // Configuration
+// --------------------------------------------------
+
 const PORT = Number(process.env.PORT) || 4000;
+
 const CLIENT_URL =
   process.env.CLIENT_URL || "http://localhost:5173";
+
+const JWT_SECRET_KEY = process.env.JWT_SECRET_KEY;
+
+if (!JWT_SECRET_KEY || JWT_SECRET_KEY.length < 32) {
+  throw new Error(
+    "JWT_SECRET_KEY must be configured and at least 32 characters"
+  );
+}
 
 if (!Number.isInteger(PORT) || PORT < 1 || PORT > 65535) {
   throw new Error("Invalid PORT configuration");
 }
 
-// Socket.IO server
+// --------------------------------------------------
+// Prisma
+// --------------------------------------------------
+
+const prisma = new PrismaClient();
+
+// --------------------------------------------------
+// Socket.IO
+// --------------------------------------------------
+
 const io = new Server({
   cors: {
     origin: CLIENT_URL,
     methods: ["GET", "POST"],
     credentials: true,
   },
+  maxHttpBufferSize: 1e6,
 });
 
 // userId -> Set of socket IDs
 const onlineUsers = new Map();
 
-// Connection handler
-io.on("connection", (socket) => {
-  console.log(`Socket connected: ${socket.id}`);
+// --------------------------------------------------
+// JWT Authentication Middleware
+// --------------------------------------------------
 
-  // Register user
-  socket.on("newUser", (userId) => {
-    if (typeof userId !== "string" || !userId.trim()) {
-      socket.emit("socketError", {
-        message: "Invalid user ID",
-      });
-      return;
+io.use((socket, next) => {
+  try {
+    const cookies = cookie.parse(
+      socket.handshake.headers.cookie || ""
+    );
+
+    const token =
+      socket.handshake.auth?.token || cookies.token;
+
+    if (!token) {
+      return next(new Error("Authentication required"));
     }
 
-    const normalizedUserId = userId.trim();
+    const decoded = jwt.verify(token, JWT_SECRET_KEY);
 
     if (
-      socket.data.userId &&
-      socket.data.userId !== normalizedUserId
+      !decoded ||
+      typeof decoded !== "object" ||
+      typeof decoded.id !== "string"
     ) {
-      socket.emit("socketError", {
-        message: "Socket user is already registered",
-      });
+      return next(new Error("Invalid authentication token"));
+    }
+
+    socket.data.userId = decoded.id;
+
+    next();
+  } catch (error) {
+    console.error("Socket authentication failed:", error.message);
+    next(new Error("Unauthorized"));
+  }
+});
+
+// --------------------------------------------------
+// Helpers
+// --------------------------------------------------
+
+const addOnlineUser = (userId, socketId) => {
+  const sockets = onlineUsers.get(userId) || new Set();
+
+  sockets.add(socketId);
+  onlineUsers.set(userId, sockets);
+};
+
+const removeOnlineUser = (userId, socketId) => {
+  const sockets = onlineUsers.get(userId);
+
+  if (!sockets) return;
+
+  sockets.delete(socketId);
+
+  if (sockets.size === 0) {
+    onlineUsers.delete(userId);
+  }
+};
+
+// --------------------------------------------------
+// Connection Handler
+// --------------------------------------------------
+
+io.on("connection", async (socket) => {
+  const userId = socket.data.userId;
+
+  try {
+    // Verify that the authenticated user exists.
+    const user = await prisma.user.findUnique({
+      where: { id: userId },
+      select: { id: true },
+    });
+
+    if (!user) {
+      socket.disconnect(true);
       return;
     }
 
-    const userSockets =
-      onlineUsers.get(normalizedUserId) || new Set();
+    // Register authenticated user.
+    addOnlineUser(userId, socket.id);
 
-    userSockets.add(socket.id);
-    onlineUsers.set(normalizedUserId, userSockets);
+    socket.join(`user:${userId}`);
 
-    socket.data.userId = normalizedUserId;
-    socket.join(`user:${normalizedUserId}`);
+    console.log(`Authenticated user connected: ${userId}`);
 
-    console.log(`User online: ${normalizedUserId}`);
+  } catch (error) {
+    console.error("Socket connection initialization failed:", error);
+
+    socket.disconnect(true);
+    return;
+  }
+
+  // ------------------------------------------------
+  // Send Message
+  // ------------------------------------------------
+
+  socket.on("sendMessage", async (payload = {}, callback) => {
+    try {
+      if (
+        !payload ||
+        typeof payload !== "object" ||
+        Array.isArray(payload)
+      ) {
+        throw new Error("Invalid message payload");
+      }
+
+      const { chatId, text } = payload;
+
+      if (
+        typeof chatId !== "string" ||
+        !chatId.trim() ||
+        typeof text !== "string" ||
+        !text.trim()
+      ) {
+        throw new Error("Chat ID and message text are required");
+      }
+
+      const normalizedChatId = chatId.trim();
+      const messageText = text.trim();
+
+      if (messageText.length > 5000) {
+        throw new Error("Message exceeds maximum length");
+      }
+
+      // Verify chat membership.
+      const chat = await prisma.chat.findFirst({
+        where: {
+          id: normalizedChatId,
+          userIDs: { has: userId },
+        },
+        select: {
+          id: true,
+          userIDs: true,
+        },
+      });
+
+      if (!chat) {
+        throw new Error("Chat not found or access denied");
+      }
+
+      // Save message and update chat atomically.
+      const message = await prisma.$transaction(async (tx) => {
+        const savedMessage = await tx.message.create({
+          data: {
+            text: messageText,
+            userId,
+            chatId: chat.id,
+          },
+        });
+
+        await tx.chat.update({
+          where: { id: chat.id },
+          data: {
+            lastMessage: messageText,
+          },
+        });
+
+        return savedMessage;
+      });
+
+      const messagePayload = {
+        ...message,
+        chatId: chat.id,
+      };
+
+      // Deliver only after successful persistence.
+      io.to(`user:${chat.userIDs.join(",")}`)
+        .emit("getMessage", messagePayload);
+
+      // Acknowledge sender.
+      if (typeof callback === "function") {
+        callback({
+          success: true,
+          message: messagePayload,
+        });
+      }
+
+    } catch (error) {
+      console.error("Send message failed:", error.message);
+
+      if (typeof callback === "function") {
+        callback({
+          success: false,
+          message: error.message,
+        });
+      } else {
+        socket.emit("messageError", {
+          message: error.message,
+        });
+      }
+    }
   });
 
-  // Send message
-  socket.on("sendMessage", (payload = {}) => {
-    if (!socket.data.userId) {
-      socket.emit("messageError", {
-        message: "Register your socket connection first",
-      });
-      return;
-    }
+  // ------------------------------------------------
+  // Socket Errors
+  // ------------------------------------------------
 
-    if (!payload || typeof payload !== "object") {
-      socket.emit("messageError", {
-        message: "Invalid message payload",
-      });
-      return;
-    }
-
-    const { receiverId, data } = payload;
-
-    if (
-      typeof receiverId !== "string" ||
-      !receiverId.trim() ||
-      !data ||
-      typeof data !== "object" ||
-      Array.isArray(data)
-    ) {
-      socket.emit("messageError", {
-        message: "Invalid message payload",
-      });
-      return;
-    }
-
-    const normalizedReceiverId = receiverId.trim();
-    const receiverSockets = onlineUsers.get(normalizedReceiverId);
-
-    if (!receiverSockets || receiverSockets.size === 0) {
-      socket.emit("messageError", {
-        message: "Receiver is offline",
-      });
-      return;
-    }
-
-    io.to(`user:${normalizedReceiverId}`).emit(
-      "getMessage",
-      data
+  socket.on("error", (error) => {
+    console.error(
+      `Socket error (${socket.id}):`,
+      error.message
     );
   });
 
-  // Socket error
-  socket.on("error", (error) => {
-    console.error(`Socket error (${socket.id}):`, error.message);
-  });
-
+  // ------------------------------------------------
   // Disconnect
+  // ------------------------------------------------
+
   socket.on("disconnect", (reason) => {
-    const userId = socket.data.userId;
-
-    if (!userId) {
-      console.log(`Socket disconnected: ${socket.id}`);
-      return;
-    }
-
-    const userSockets = onlineUsers.get(userId);
-
-    if (userSockets) {
-      userSockets.delete(socket.id);
-
-      if (userSockets.size === 0) {
-        onlineUsers.delete(userId);
-      }
-    }
+    removeOnlineUser(userId, socket.id);
 
     console.log(
       `User disconnected: ${userId} | Reason: ${reason}`
@@ -136,32 +264,47 @@ io.on("connection", (socket) => {
   });
 });
 
-// Start server first
+// --------------------------------------------------
+// Start Server
+// --------------------------------------------------
+
 io.listen(PORT);
 
 console.log(`Socket.IO server running on port ${PORT}`);
 
-// Engine connection errors
+// --------------------------------------------------
+// Engine Errors
+// --------------------------------------------------
+
 io.engine.on("connection_error", (error) => {
   console.error("Socket connection error:", {
     code: error.code,
     message: error.message,
-    context: error.context,
   });
 });
 
-// Graceful shutdown
+// --------------------------------------------------
+// Graceful Shutdown
+// --------------------------------------------------
+
 let shuttingDown = false;
 
-const shutdown = (signal) => {
+const shutdown = async (signal) => {
   if (shuttingDown) return;
 
   shuttingDown = true;
-  console.log(`${signal} received. Closing Socket.IO server...`);
 
-  io.close(() => {
-    console.log("Socket.IO server closed.");
-    process.exit(0);
+  console.log(`${signal} received. Shutting down...`);
+
+  io.close(async () => {
+    try {
+      await prisma.$disconnect();
+      console.log("Prisma disconnected.");
+      process.exit(0);
+    } catch (error) {
+      console.error("Shutdown error:", error);
+      process.exit(1);
+    }
   });
 };
 
