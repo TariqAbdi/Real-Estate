@@ -1,0 +1,26 @@
+
+{{- range $name, $svc := .Values.services }}
+---
+apiVersion: v1
+kind: Service
+
+metadata:
+  name: {{ include "estate-platform.fullname" $ }}-{{ $name }}
+
+  labels:
+    {{- include "estate-platform.labels" $ | nindent 4 }}
+    app.kubernetes.io/component: {{ $name }}
+
+spec:
+  type: {{ $.Values.service.type }}
+
+  selector:
+    app.kubernetes.io/instance: {{ $.Release.Name }}
+    app.kubernetes.io/component: {{ $name }}
+
+  ports:
+    - name: http
+      port: {{ $svc.port }}
+      targetPort: http
+      protocol: TCP
+{{- end }}

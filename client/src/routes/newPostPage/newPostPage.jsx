@@ -1,7 +1,7 @@
 import { useState } from "react";
 import "./newPostPage.scss";
-import ReactQuill from "react-quill";
-import "react-quill/dist/quill.snow.css";
+import ReactQuill from "react-quill-new";
+import "react-quill-new/dist/quill.snow.css";
 import apiRequest from "../../lib/apiRequest";
 import UploadWidget from "../../components/uploadWidget/UploadWidget";
 import { useNavigate } from "react-router-dom";
@@ -11,10 +11,11 @@ function NewPostPage() {
   const [images, setImages] = useState([]);
   const [error, setError] = useState("");
 
-  const navigate = useNavigate()
+  const navigate = useNavigate();
 
   const handleSubmit = async (e) => {
     e.preventDefault();
+    setError("");
     const formData = new FormData(e.target);
     const inputs = Object.fromEntries(formData);
 
@@ -22,11 +23,11 @@ function NewPostPage() {
       const res = await apiRequest.post("/posts", {
         postData: {
           title: inputs.title,
-          price: parseInt(inputs.price),
+          price: parseInt(inputs.price, 10),
           address: inputs.address,
           city: inputs.city,
-          bedroom: parseInt(inputs.bedroom),
-          bathroom: parseInt(inputs.bathroom),
+          bedroom: parseInt(inputs.bedroom, 10),
+          bathroom: parseInt(inputs.bathroom, 10),
           type: inputs.type,
           property: inputs.property,
           latitude: inputs.latitude,
@@ -38,16 +39,16 @@ function NewPostPage() {
           utilities: inputs.utilities,
           pet: inputs.pet,
           income: inputs.income,
-          size: parseInt(inputs.size),
-          school: parseInt(inputs.school),
-          bus: parseInt(inputs.bus),
-          restaurant: parseInt(inputs.restaurant),
+          size: parseInt(inputs.size, 10),
+          school: parseInt(inputs.school, 10),
+          bus: parseInt(inputs.bus, 10),
+          restaurant: parseInt(inputs.restaurant, 10),
         },
       });
-      navigate("/"+res.data.id)
+      navigate("/" + res.data.id);
     } catch (err) {
       console.log(err);
-      setError(error);
+      setError(err.response?.data?.message || err.message || "Something went wrong");
     }
   };
 
@@ -153,7 +154,7 @@ function NewPostPage() {
               <input min={0} id="restaurant" name="restaurant" type="number" />
             </div>
             <button className="sendButton">Add</button>
-            {error && <span>error</span>}
+            {error && <span>{error}</span>}
           </form>
         </div>
       </div>

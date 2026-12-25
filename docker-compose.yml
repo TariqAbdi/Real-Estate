@@ -1,0 +1,157 @@
+
+name: estate-management
+
+services:
+
+  # React Frontend
+  frontend:
+    build:
+      context: ./client
+      dockerfile: Dockerfile
+
+    image: estate-frontend:v1
+    container_name: estate-frontend
+
+    ports:
+      - "8080:8080"
+
+    restart: unless-stopped
+    init: true
+
+    security_opt:
+      - no-new-privileges:true
+
+    cap_drop:
+      - ALL
+
+    read_only: true
+
+    tmpfs:
+      - /tmp
+
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:8080/"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+    networks:
+      - estate-network
+
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 512M
+        reservations:
+          cpus: "0.25"
+          memory: 128M
+
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+
+  # Express Backend API
+  api:
+    build:
+      context: ./api
+      dockerfile: Dockerfile
+
+    image: estate-api:v1
+    container_name: estate-api
+
+    ports:
+      - "5000:5000"
+
+    env_file:
+      - ./api/.env.production
+
+    environment:
+      NODE_ENV: production
+      PORT: 5000
+
+    restart: unless-stopped
+    init: true
+    stop_grace_period: 30s
+
+    security_opt:
+      - no-new-privileges:true
+
+    cap_drop:
+      - ALL
+
+    networks:
+      - estate-network
+
+    deploy:
+      resources:
+        limits:
+          cpus: "1.5"
+          memory: 1G
+        reservations:
+          cpus: "0.5"
+          memory: 256M
+
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+
+  # Socket.IO Service
+  socket:
+    build:
+      context: .
+      dockerfile: socket/Dockerfile
+
+    image: estate-socket:v1
+    container_name: estate-socket
+
+    ports:
+      - "3001:3001"
+
+    env_file:
+      - ./socket/.env.production
+
+    environment:
+      NODE_ENV: production
+      PORT: 3001
+
+    restart: unless-stopped
+    init: true
+    stop_grace_period: 30s
+
+    security_opt:
+      - no-new-privileges:true
+
+    cap_drop:
+      - ALL
+
+    networks:
+      - estate-network
+
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 512M
+        reservations:
+          cpus: "0.25"
+          memory: 128M
+
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+
+# Application network
+networks:
+  estate-network:
+    driver: bridge

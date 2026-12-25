@@ -1,0 +1,68 @@
+
+controller:
+  type: daemonset
+
+  updateStrategy:
+    type: RollingUpdate
+
+alloy:
+  configMap:
+    create: true
+    content: |
+      logging {
+        level  = "info"
+        format = "logfmt"
+      }
+
+      local.file_match "pod_logs" {
+        path_targets = [
+          {
+            __path__ = "/var/log/pods/*/*/*.log",
+            job      = "kubernetes-pods",
+            cluster  = "estate-eks",
+          },
+        ]
+        sync_period = "10s"
+      }
+
+      loki.process "pod_logs" {
+        forward_to = [loki.write.loki.receiver]
+
+        stage.cri {}
+
+        stage.static_labels {
+          values = {
+            cluster = "estate-eks",
+            environment = "production",
+          }
+        }
+      }
+
+      loki.source.file "pod_logs" {
+        targets    = local.file_match.pod_logs.targets
+        forward_to = [loki.process.pod_logs.receiver]
+      }
+
+      loki.write "loki" {
+        endpoint {
+          url = "http://loki-gateway.monitoring.svc.cluster.local/loki/api/v1/push"
+        }
+      }
+
+  mounts:
+    varlog: true
+
+  resources:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+    limits:
+      cpu: 500m
+      memory: 512Mi
+
+serviceAccount:
+  create: true
+  name: alloy
+
+rbac:
+  create: true

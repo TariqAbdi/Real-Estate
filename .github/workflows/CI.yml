@@ -1,31 +1,354 @@
-# This workflow will do a clean installation of node dependencies, cache/restore them, build the source code and run tests across different versions of node
-# For more information see: https://docs.github.com/en/actions/automating-builds-and-tests/building-and-testing-nodejs
 
-name: Node.js CI
+name: Estate Management CI/CD DevSecOps
 
 on:
   push:
-    branches: [ "main" ]
+    branches: [main]
+
   pull_request:
-    branches: [ "main" ]
+    branches: [main]
+
+  workflow_dispatch:
+
+  schedule:
+    - cron: "0 2 * * 1"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: estate-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  NODE_VERSION: "24.11.0"
+  ECR_FRONTEND: estate-frontend
+  ECR_API: estate-api
+  ECR_SOCKET: estate-socket
 
 jobs:
-  build:
 
+  # ==========================================
+  # FRONTEND CI
+  # ==========================================
+  frontend-ci:
+    name: React Frontend CI
     runs-on: ubuntu-latest
 
-    strategy:
-      matrix:
-        node-version: [18.x, 20.x, 22.x]
-        # See supported Node.js release schedule at https://nodejs.org/en/about/releases/
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: client/package-lock.json
+
+      - name: Install Dependencies
+        working-directory: client
+        run: npm ci
+
+      - name: ESLint
+        working-directory: client
+        run: npm run lint
+
+      - name: Build React Application
+        working-directory: client
+        run: npm run build
+
+
+  # ==========================================
+  # API CI
+  # ==========================================
+  api-ci:
+    name: Express API CI
+    runs-on: ubuntu-latest
 
     steps:
-    - uses: actions/checkout@v4
-    - name: Use Node.js ${{ matrix.node-version }}
-      uses: actions/setup-node@v4
-      with:
-        node-version: ${{ matrix.node-version }}
-        cache: 'npm'
-    - run: npm ci
-    - run: npm run build --if-present
-    - run: npm test
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: api/package-lock.json
+
+      - name: Install Dependencies
+        working-directory: api
+        run: npm ci
+
+      - name: Generate Prisma Client
+        working-directory: api
+        env:
+          DATABASE_URL: mongodb://localhost:27017/estate
+        run: npm run db:generate
+
+      - name: Build API
+        working-directory: api
+        run: npm run build
+
+      - name: Run Tests
+        working-directory: api
+        env:
+          DATABASE_URL: mongodb://localhost:27017/estate
+        run: npm test
+
+
+  # ==========================================
+  # SOCKET CI
+  # ==========================================
+  socket-ci:
+    name: Socket.IO CI
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: socket/package-lock.json
+
+      - name: Install Dependencies
+        working-directory: socket
+        run: npm ci
+
+      - name: Build Socket
+        working-directory: socket
+        run: npm run build
+
+      - name: Run Tests
+        working-directory: socket
+        run: npm test
+
+
+  # ==========================================
+  # GITLEAKS
+  # ==========================================
+  gitleaks:
+    name: Gitleaks Secret Scanning
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+
+      - name: Scan Secrets
+        uses: gitleaks/gitleaks-action@v3
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITLEAKS_LICENSE: ${{ secrets.GITLEAKS_LICENSE }}
+          GITLEAKS_ENABLE_COMMENTS: false
+
+
+  # ==========================================
+  # SONARQUBE SAST
+  # ==========================================
+  sonarqube:
+    name: SonarQube SAST
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+
+      - name: SonarQube Scan
+        uses: SonarSource/sonarqube-scan-action@v9.0.0
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+          SONAR_HOST_URL: ${{ vars.SONAR_HOST_URL }}
+        with:
+          args: >
+            -Dsonar.projectKey=estate-management
+            -Dsonar.sources=client,api,socket
+            -Dsonar.exclusions=**/node_modules/**,**/dist/**,**/build/**
+            -Dsonar.qualitygate.wait=true
+
+
+  # ==========================================
+  # CHECKOV TERRAFORM SCAN
+  # ==========================================
+  checkov:
+    name: Checkov IaC Security
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Scan Terraform
+        uses: bridgecrewio/checkov-action@v12.1347.0
+        with:
+          directory: ./terraform
+          framework: terraform
+          soft_fail: false
+
+
+  # ==========================================
+  # TRIVY FILESYSTEM SCAN
+  # ==========================================
+  trivy-fs:
+    name: Trivy Filesystem Security
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Scan Dependencies and Misconfigurations
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          scan-type: fs
+          scan-ref: .
+          scanners: vuln,secret,misconfig
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
+
+
+  # ==========================================
+  # DOCKER BUILD + IMAGE SCAN + ECR PUSH
+  # ==========================================
+  build-and-push:
+    name: Docker Build, Trivy and ECR
+    runs-on: ubuntu-latest
+
+    needs:
+      - frontend-ci
+      - api-ci
+      - socket-ci
+      - gitleaks
+      - sonarqube
+      - checkov
+      - trivy-fs
+
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+
+    permissions:
+      contents: read
+      id-token: write
+
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Configure AWS Credentials
+        uses: aws-actions/configure-aws-credentials@v5
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      - name: Login to Amazon ECR
+        id: ecr-login
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Setup Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      # FRONTEND
+      - name: Build Frontend Image
+        uses: docker/build-push-action@v6
+        with:
+          context: ./client
+          file: ./client/Dockerfile
+          load: true
+          tags: ${{ steps.ecr-login.outputs.registry }}/${{ env.ECR_FRONTEND }}:${{ github.sha }}
+
+      - name: Trivy Frontend Scan
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          image-ref: ${{ steps.ecr-login.outputs.registry }}/${{ env.ECR_FRONTEND }}:${{ github.sha }}
+          scanners: vuln
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
+
+      # API
+      - name: Build API Image
+        uses: docker/build-push-action@v6
+        with:
+          context: ./api
+          file: ./api/Dockerfile
+          load: true
+          tags: ${{ steps.ecr-login.outputs.registry }}/${{ env.ECR_API }}:${{ github.sha }}
+
+      - name: Trivy API Scan
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          image-ref: ${{ steps.ecr-login.outputs.registry }}/${{ env.ECR_API }}:${{ github.sha }}
+          scanners: vuln
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
+
+      # SOCKET
+      - name: Build Socket Image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ./socket/Dockerfile
+          load: true
+          tags: ${{ steps.ecr-login.outputs.registry }}/${{ env.ECR_SOCKET }}:${{ github.sha }}
+
+      - name: Trivy Socket Scan
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          image-ref: ${{ steps.ecr-login.outputs.registry }}/${{ env.ECR_SOCKET }}:${{ github.sha }}
+          scanners: vuln
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
+
+      # PUSH AFTER ALL SCANS PASS
+      - name: Push All Images to ECR
+        env:
+          REGISTRY: ${{ steps.ecr-login.outputs.registry }}
+          SHA: ${{ github.sha }}
+        run: |
+          for SERVICE in frontend api socket; do
+            IMAGE="estate-${SERVICE}"
+
+            docker tag "$REGISTRY/$IMAGE:$SHA" "$REGISTRY/$IMAGE:latest"
+
+            docker push "$REGISTRY/$IMAGE:$SHA"
+            docker push "$REGISTRY/$IMAGE:latest"
+          done
+
+
+  # ==========================================
+  # OWASP ZAP DAST
+  # ==========================================
+  owasp-zap:
+    name: OWASP ZAP DAST
+    runs-on: ubuntu-latest
+
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+
+    permissions:
+      contents: read
+      issues: write
+
+    steps:
+      - name: Validate Staging URL
+        env:
+          STAGING_URL: ${{ vars.STAGING_URL }}
+        run: |
+          if [ -z "$STAGING_URL" ]; then
+            echo "STAGING_URL is required"
+            exit 1
+          fi
+
+          case "$STAGING_URL" in
+            https://*) ;;
+            *)
+              echo "STAGING_URL must use HTTPS"
+              exit 1
+              ;;
+          esac
+
+      - name: OWASP ZAP Baseline Scan
+        uses: zaproxy/action-baseline@v0.15.0
+        with:
+          target: ${{ vars.STAGING_URL }}
+          fail_action: true
+          issue_title: Estate Management ZAP Findings

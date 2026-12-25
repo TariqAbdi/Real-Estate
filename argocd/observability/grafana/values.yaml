@@ -1,0 +1,45 @@
+
+replicas: 1
+
+admin:
+  existingSecret: grafana-admin
+  userKey: admin-user
+  passwordKey: admin-password
+
+service:
+  type: ClusterIP
+  port: 80
+
+persistence:
+  type: pvc
+  enabled: true
+  accessModes:
+    - ReadWriteOnce
+  size: 10Gi
+
+resources:
+  requests:
+    cpu: 100m
+    memory: 256Mi
+  limits:
+    cpu: 500m
+    memory: 512Mi
+
+datasources:
+  datasources.yaml:
+    apiVersion: 1
+    datasources:
+      - name: Prometheus
+        type: prometheus
+        access: proxy
+        url: http://PROMETHEUS_SERVICE.monitoring.svc.cluster.local:9090
+        isDefault: true
+        editable: false
+
+grafana.ini:
+  server:
+    root_url: "%(protocol)s://%(domain)s/"
+  users:
+    viewers_can_edit: false
+  security:
+    disable_gravatar: true
