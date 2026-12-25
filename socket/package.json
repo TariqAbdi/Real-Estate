@@ -10,8 +10,12 @@
     "test": "node --test"
   },
   "dependencies": {
+    "@prisma/client": "^7.10.1",
     "cookie": "^2.0.2",
     "jsonwebtoken": "^9.0.3",
     "socket.io": "^4.8.4"
+  },
+  "devDependencies": {
+    "prisma": "^8.0.0-rc.43"
   }
 }

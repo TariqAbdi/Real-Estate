@@ -1,0 +1,103 @@
+
+{{- range $name, $svc := .Values.services }}
+---
+apiVersion: apps/v1
+kind: Deployment
+
+metadata:
+  name: {{ include "estate-platform.fullname" $ }}-{{ $name }}
+  labels:
+    {{- include "estate-platform.labels" $ | nindent 4 }}
+    app.kubernetes.io/component: {{ $name }}
+
+spec:
+  replicas: {{ $svc.replicas | default 2 }}
+  revisionHistoryLimit: 5
+
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ $.Release.Name }}
+      app.kubernetes.io/component: {{ $name }}
+
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/instance: {{ $.Release.Name }}
+        app.kubernetes.io/component: {{ $name }}
+
+    spec:
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 30
+
+      securityContext:
+        seccompProfile:
+          type: RuntimeDefault
+
+      containers:
+        - name: {{ $name }}
+
+          image: "{{ required (printf "%s image repository is required" $name) $svc.image.repository }}:{{ required (printf "%s image tag is required" $name) $svc.image.tag }}"
+
+          imagePullPolicy: {{ $svc.image.pullPolicy | default "IfNotPresent" }}
+
+          ports:
+            - name: http
+              containerPort: {{ $svc.port }}
+              protocol: TCP
+
+          {{- if ne $name "frontend" }}
+          env:
+            - name: PORT
+              value: {{ $svc.port | quote }}
+          {{- end }}
+
+          {{- if $svc.envFromSecret }}
+          envFrom:
+            - secretRef:
+                name: {{ $svc.envFromSecret }}
+          {{- end }}
+
+          securityContext:
+            allowPrivilegeEscalation: false
+            runAsNonRoot: true
+            capabilities:
+              drop:
+                - ALL
+
+          startupProbe:
+            httpGet:
+              path: {{ $svc.health.startupPath | default $svc.health.livenessPath | default "/health" }}
+              port: http
+              scheme: HTTP
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 30
+
+          livenessProbe:
+            httpGet:
+              path: {{ $svc.health.livenessPath | default "/health" }}
+              port: http
+              scheme: HTTP
+            periodSeconds: 20
+            timeoutSeconds: 3
+            failureThreshold: 3
+
+          readinessProbe:
+            httpGet:
+              path: {{ $svc.health.readinessPath | default "/health" }}
+              port: http
+              scheme: HTTP
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
+
+          resources:
+            {{- toYaml $svc.resources | nindent 12 }}
+
+{{- end }}
